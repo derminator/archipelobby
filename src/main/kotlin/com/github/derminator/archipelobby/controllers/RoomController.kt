@@ -417,6 +417,76 @@ class RoomController(
             .body(fileContent)
     }
 
+    @GetMapping("/{roomId}/entries/{entryId}/locations")
+    fun getLocations(
+        @PathVariable roomId: String,
+        @PathVariable entryId: Long,
+        principal: Principal,
+        model: Model,
+    ): Mono<String> = mono {
+        val userId = principal.asDiscordPrincipal.userId
+        val internalRoomId = roomService.resolveRoomUrlId(roomId)
+        val room = roomService.getRoom(internalRoomId, userId)
+        val entry = roomService.getEntry(entryId)
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Entry not found")
+        if (entry.roomId != internalRoomId) {
+            throw ResponseStatusException(HttpStatus.NOT_FOUND, "Entry not found")
+        }
+        if (entry.userId != userId) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Cannot view another player's locations")
+        }
+
+        val tracker = trackerService.getTrackerData(internalRoomId)
+            ?: throw ResponseStatusException(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "Server is not running — start it first to view location data",
+            )
+        val playerSlot = tracker.players.find { it.name == entry.name }?.slot
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Player slot not found in tracker data")
+
+        val slotLocations = trackerService.getSlotLocations(internalRoomId, playerSlot)
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Location data not available")
+
+        model.addAttribute("room", room.room)
+        model.addAttribute("entry", entry)
+        model.addAttribute("slotLocations", slotLocations)
+        model.addAttribute("uncheckedLocations", slotLocations.locations.filter { !it.checked })
+        model.addAttribute("checkedLocations", slotLocations.locations.filter { it.checked })
+        "locations"
+    }
+
+    @PostMapping("/{roomId}/entries/{entryId}/check-locations")
+    fun checkLocations(
+        @PathVariable roomId: String,
+        @PathVariable entryId: Long,
+        exchange: ServerWebExchange,
+        principal: Principal,
+    ): Mono<String> = mono {
+        val userId = principal.asDiscordPrincipal.userId
+        val internalRoomId = roomService.resolveRoomUrlId(roomId)
+        roomService.getRoom(internalRoomId, userId)
+        val entry = roomService.getEntry(entryId)
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Entry not found")
+        if (entry.roomId != internalRoomId) {
+            throw ResponseStatusException(HttpStatus.NOT_FOUND, "Entry not found")
+        }
+        if (entry.userId != userId) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Cannot check another player's locations")
+        }
+
+        val formData = exchange.formData.awaitSingle()
+        val locationIds = formData["locationIds"]?.mapNotNull { it.toLongOrNull() } ?: emptyList()
+
+        if (locationIds.isNotEmpty()) {
+            val success = trackerService.sendLocationChecks(internalRoomId, entry.name, entry.game, locationIds)
+            if (!success) {
+                throw ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Failed to send location checks")
+            }
+        }
+
+        "redirect:/rooms/$roomId/entries/$entryId/locations"
+    }
+
     @PostMapping("/{roomId}/server/start")
     fun startServer(
         @PathVariable roomId: String,
@@ -493,8 +563,9 @@ class RoomController(
         roomUrlId: String = roomId.toString(),
     ) {
         val roomWithEntries = roomService.getRoom(roomId, userId)
+        val entries = roomWithEntries.entries.toList()
         model.addAttribute("room", roomWithEntries.room)
-        model.addAttribute("entries", roomWithEntries.entries.toList())
+        model.addAttribute("entries", entries)
         model.addAttribute("isAdmin", roomWithEntries.isAdmin)
         model.addAttribute("userId", userId)
         model.addAttribute("apWorlds", roomService.getApWorldsForRoom(roomId, userId).toList())
@@ -512,6 +583,9 @@ class RoomController(
         }
         model.addAttribute("serverAddress", serverAddress)
         model.addAttribute("tracker", trackerService.getTrackerData(roomId))
+        model.addAttribute("userEntryMap", entries
+            .filter { it.user.id == userId }
+            .associate { it.name to it.id })
     }
 
     private suspend fun readFilePart(filePart: FilePart): ByteArray {

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test
 import org.mockito.Mockito.mock
 import org.springframework.beans.factory.getBean
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
+import java.util.function.Supplier
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 
@@ -15,6 +16,19 @@ class TrackerWiringTest {
         .withUserConfiguration(NoOpTrackerService::class.java, SavedTrackerService::class.java)
         .withBean(SaveDataService::class.java, { mock(SaveDataService::class.java) })
         .withBean(MultiServerManager::class.java, { mock(MultiServerManager::class.java) })
+        .withBean(
+            com.github.derminator.archipelobby.data.RoomService::class.java,
+            Supplier { mock(com.github.derminator.archipelobby.data.RoomService::class.java) },
+        )
+        .withBean(
+            com.github.derminator.archipelobby.generator.PythonScriptRunner::class.java,
+            Supplier { com.github.derminator.archipelobby.generator.PythonScriptRunner() },
+        )
+        .withBean(
+            com.github.derminator.archipelobby.multiserver.MultiServerProperties::class.java,
+            Supplier { com.github.derminator.archipelobby.multiserver.MultiServerProperties() },
+        )
+        .withBean(LocationCheckSender::class.java, Supplier { mock(LocationCheckSender::class.java) })
 
     @Test
     fun `enabled multiserver registers only the saved tracker`() {
