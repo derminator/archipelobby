@@ -9,8 +9,8 @@ import java.util.UUID
  *
  * Set `archipelobby.multiserver.internal-token` to a stable value when wrapper
  * processes can outlive the application process or requests can be served by
- * multiple application replicas. When unset, a random per-process token is
- * generated and invalidated on every restart.
+ * multiple application replicas. When unset (e.g. local dev), a random
+ * per-process token is generated and invalidated on every restart.
  */
 @Component
 class InternalToken(properties: MultiServerProperties) {
