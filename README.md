@@ -84,6 +84,10 @@ DISCORD_CLIENT_SECRET=your_discord_client_secret
 
 # Discord bot token (for guild membership/admin checks)
 DISCORD_BOT_TOKEN=your_discord_bot_token
+
+# Required by the prod profile / Docker; keep stable across restarts and replicas
+ARCHIPELOBBY_MULTISERVER_TOKEN=your_stable_internal_token
+
 # Optional: Data directory for uploads and database
 DATA_DIR=/path/to/data  # Defaults to ./data
 ```

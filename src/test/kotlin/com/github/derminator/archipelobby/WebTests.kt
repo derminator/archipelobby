@@ -1619,4 +1619,5 @@ class WebTests {
                 assert(!body.contains("tracker-table"))
             }
     }
+
 }
