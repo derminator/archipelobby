@@ -18,7 +18,7 @@ import reactor.core.publisher.Mono
 @Profile("discord")
 class DiscordLoginBot(
     gateway: GatewayDiscordClient,
-    private val botLoginService: BotLoginService
+    private val botLoginService: BotLoginService,
 ) {
     private val logger = LoggerFactory.getLogger(DiscordLoginBot::class.java)
     private val subscriptions: Disposable.Composite = Disposables.composite()
@@ -54,7 +54,7 @@ class DiscordLoginBot(
             .filter { event ->
                 event.guildId.isEmpty &&
                     event.message.content.trim().equals("/$COMMAND_NAME", ignoreCase = true) &&
-                    event.message.author.map { !it.isBot }.orElse(false)
+                    event.message.author.map { !it.isBot }.orElse(false) ?: false
             }
             .flatMap { event ->
                 val userId = event.message.author.orElseThrow().id.asLong()

@@ -23,7 +23,7 @@ class BotLoginService(
     private val discordService: DiscordService,
     private val properties: BotLoginProperties,
     private val clock: Clock = Clock.systemUTC(),
-    private val tokenGenerator: () -> String = DEFAULT_TOKEN_GENERATOR
+    private val tokenGenerator: () -> String = DEFAULT_TOKEN_GENERATOR,
 ) {
     private data class PendingLogin(val principal: DiscordPrincipal, val expiresAt: Instant)
 

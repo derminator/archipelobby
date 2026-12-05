@@ -17,7 +17,7 @@ import org.springframework.web.server.ServerWebExchange
 @Controller
 class BotLoginController(
     private val botLoginService: BotLoginService,
-    private val securityContextRepository: ServerSecurityContextRepository
+    private val securityContextRepository: ServerSecurityContextRepository,
 ) {
     @GetMapping("/login/bot")
     suspend fun login(

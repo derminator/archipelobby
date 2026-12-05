@@ -19,7 +19,7 @@ import org.springframework.security.web.server.util.matcher.ServerWebExchangeMat
 @Configuration
 @EnableWebFluxSecurity
 class SecurityConfiguration(
-    private val environment: Environment
+    private val environment: Environment,
 ) {
 
     companion object {
@@ -39,7 +39,7 @@ class SecurityConfiguration(
     @Bean
     fun springSecurityFilterChain(
         http: ServerHttpSecurity,
-        securityContextRepository: ServerSecurityContextRepository
+        securityContextRepository: ServerSecurityContextRepository,
     ): SecurityWebFilterChain {
         val isDiscordEnabled = environment.activeProfiles.contains("discord")
         http.securityContextRepository(securityContextRepository)
