@@ -597,7 +597,7 @@ class WebTests {
     }
 
     @Test
-    fun `bot login link establishes an authenticated session`() = runBlocking {
+    fun `bot login link establishes an authenticated session`(): Unit = runBlocking {
         `when`(discordService.getUserInfo(0L)).thenReturn(UserInfo(0L, "bot-user"))
         val link = requireNotNull(botLoginService.createLoginLink(0L))
         val token = link.substringAfter("token=")
