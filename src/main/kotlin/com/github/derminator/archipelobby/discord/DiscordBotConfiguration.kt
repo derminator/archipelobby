@@ -2,6 +2,8 @@ package com.github.derminator.archipelobby.discord
 
 import discord4j.core.DiscordClientBuilder
 import discord4j.core.GatewayDiscordClient
+import discord4j.gateway.intent.Intent
+import discord4j.gateway.intent.IntentSet
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
@@ -32,6 +34,11 @@ class DiscordGatewayProvider(
     private val login: (String) -> GatewayDiscordClient = { loginToken ->
         DiscordClientBuilder.create(loginToken)
             .build()
+            .gateway()
+            // requestMembers() needs the privileged intent to return uncached guild members.
+            .setEnabledIntents(
+                IntentSet.nonPrivileged().or(IntentSet.of(Intent.GUILD_MEMBERS))
+            )
             .login()
             .block() ?: throw IllegalStateException("Failed to connect to Discord")
     }
