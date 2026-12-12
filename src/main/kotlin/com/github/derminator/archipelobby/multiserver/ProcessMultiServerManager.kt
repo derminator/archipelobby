@@ -2,17 +2,11 @@ package com.github.derminator.archipelobby.multiserver
 
 import com.github.derminator.archipelobby.data.RoomRepository
 import com.github.derminator.archipelobby.generator.PythonScriptRunner
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
 import kotlinx.coroutines.reactive.asFlow
 import kotlinx.coroutines.reactor.awaitSingleOrNull
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.SmartLifecycle
@@ -22,11 +16,15 @@ import org.springframework.web.server.ResponseStatusException
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.lang.Process
+import java.lang.Runnable
+import java.lang.Thread
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 @Service
 @ConditionalOnProperty("archipelobby.multiserver.enabled", havingValue = "true")
@@ -42,6 +40,7 @@ class ProcessMultiServerManager(
     private val roomLocks = ConcurrentHashMap<Long, Mutex>()
     private val allocationMutex = Mutex()
     private val pendingPorts = ConcurrentHashMap.newKeySet<Int>()
+    private val portLeaseCounts = ConcurrentHashMap<Int, AtomicInteger>()
     private val lifecycleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var running = false
 
@@ -178,7 +177,30 @@ class ProcessMultiServerManager(
 
     override fun isRunning(roomId: Long): Boolean = aliveServer(roomId) != null
 
-    override fun getServerPort(roomId: Long): Int? = aliveServer(roomId)?.takeIf { it.ready }?.port
+    override fun isServerReady(roomId: Long): Boolean = aliveServer(roomId)?.ready == true
+
+    override fun isServerGenerationActive(roomId: Long, generation: String): Boolean =
+        aliveServer(roomId)?.let { it.ready && it.readyToken == generation } == true
+
+    override suspend fun acquireServerPortLease(roomId: Long): MultiServerPortLease? =
+        lockFor(roomId).withLock roomLock@{
+            val managed = aliveServer(roomId)?.takeIf { it.ready } ?: return@roomLock null
+            allocationMutex.withLock allocationLock@{
+                if (processes[roomId] !== managed || !managed.process.isAlive || !managed.ready) {
+                    return@allocationLock null
+                }
+                portLeaseCounts.computeIfAbsent(managed.port) { AtomicInteger() }.incrementAndGet()
+                MultiServerPortLease(managed.port, managed.readyToken) {
+                    releasePortLease(managed.port)
+                }
+            }
+        }
+
+    private fun releasePortLease(port: Int) {
+        portLeaseCounts.computeIfPresent(port) { _, count ->
+            if (count.decrementAndGet() == 0) null else count
+        }
+    }
 
     /**
      * The room's managed server, but only while its process is alive. If the
@@ -198,6 +220,7 @@ class ProcessMultiServerManager(
     private suspend fun allocatePort(): Int = allocationMutex.withLock {
         val usedPorts = processes.values.mapTo(mutableSetOf()) { it.port }
         usedPorts.addAll(pendingPorts)
+        usedPorts.addAll(portLeaseCounts.keys)
         val port = (properties.portRangeStart..properties.portRangeEnd).firstOrNull {
             it !in usedPorts && canBind(it)
         }

@@ -37,5 +37,5 @@ USER appuser
 # Point the runner at the pre-created venv's python for Archipelago scripts.
 ENV ARCHIPELOBBY_PYTHON_EXECUTABLE=/app/.venv/bin/python
 
-EXPOSE 8080 38281-38380
+EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar", "--spring.profiles.active=prod"]

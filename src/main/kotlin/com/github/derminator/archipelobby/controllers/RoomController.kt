@@ -7,8 +7,8 @@ import com.github.derminator.archipelobby.data.RoomService
 import com.github.derminator.archipelobby.generator.GameCatalogService
 import com.github.derminator.archipelobby.multiserver.MultiServerProperties
 import com.github.derminator.archipelobby.security.asDiscordPrincipal
-import com.github.derminator.archipelobby.tracker.TrackerService
 import com.github.derminator.archipelobby.storage.UploadsService
+import com.github.derminator.archipelobby.tracker.TrackerService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.reactive.awaitSingle
@@ -31,6 +31,7 @@ import tools.jackson.dataformat.yaml.YAMLMapper
 import tools.jackson.module.kotlin.KotlinModule
 import java.io.ByteArrayOutputStream
 import java.security.Principal
+import java.util.*
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -89,7 +90,6 @@ class RoomController(
     fun getRoom(
         @PathVariable roomId: String,
         principal: Principal?,
-        exchange: ServerWebExchange,
         model: Model
     ): Mono<String> = mono {
         val internalRoomId = roomService.resolveRoomUrlId(roomId)
@@ -100,7 +100,7 @@ class RoomController(
             return@mono "room-preview"
         }
         val userId = principal.asDiscordPrincipal.userId
-        loadRoomModel(internalRoomId, userId, model, exchange, roomId)
+        loadRoomModel(internalRoomId, userId, model)
         "room"
     }
 
@@ -116,7 +116,6 @@ class RoomController(
         @PathVariable roomId: String,
         principal: Principal,
         @ModelAttribute form: AddEntryForm,
-        exchange: ServerWebExchange,
         model: Model,
     ): Mono<String> = mono {
         val userId = principal.asDiscordPrincipal.userId
@@ -173,7 +172,7 @@ class RoomController(
             "redirect:/rooms/$roomId"
         } catch (e: ResponseStatusException) {
             if (e.statusCode == HttpStatus.BAD_REQUEST || e.statusCode == HttpStatus.CONFLICT) {
-                loadRoomModel(internalRoomId, userId, model, exchange, roomId)
+                loadRoomModel(internalRoomId, userId, model)
                 model.addAttribute("errorMessage", e.reason ?: "An error occurred")
                 "room"
             } else throw e
@@ -333,7 +332,6 @@ class RoomController(
         @PathVariable roomId: String,
         principal: Principal,
         @ModelAttribute form: UploadGameForm,
-        exchange: ServerWebExchange,
         model: Model,
     ): Mono<String> = mono {
         val userId = principal.asDiscordPrincipal.userId
@@ -354,7 +352,7 @@ class RoomController(
                 || e.statusCode == HttpStatus.CONFLICT
                 || e.statusCode == HttpStatus.UNPROCESSABLE_CONTENT
             ) {
-                loadRoomModel(roomService.resolveRoomUrlId(roomId), userId, model, exchange, roomId)
+                loadRoomModel(roomService.resolveRoomUrlId(roomId), userId, model)
                 model.addAttribute("errorMessage", e.reason ?: "An error occurred")
                 "room"
             } else throw e
@@ -423,11 +421,10 @@ class RoomController(
     fun startServer(
         @PathVariable roomId: String,
         principal: Principal,
-        exchange: ServerWebExchange,
         model: Model,
     ): Mono<String> = mono {
         val userId = principal.asDiscordPrincipal.userId
-        handleRoomAction(roomId, userId, exchange, model) { internalRoomId ->
+        handleRoomAction(roomId, userId, model) { internalRoomId ->
             roomService.startServer(internalRoomId, userId)
         }
     }
@@ -436,11 +433,10 @@ class RoomController(
     fun stopServer(
         @PathVariable roomId: String,
         principal: Principal,
-        exchange: ServerWebExchange,
         model: Model,
     ): Mono<String> = mono {
         val userId = principal.asDiscordPrincipal.userId
-        handleRoomAction(roomId, userId, exchange, model) { internalRoomId ->
+        handleRoomAction(roomId, userId, model) { internalRoomId ->
             roomService.stopServer(internalRoomId, userId)
         }
     }
@@ -448,7 +444,6 @@ class RoomController(
     private suspend fun handleRoomAction(
         roomUrlId: String,
         userId: Long,
-        exchange: ServerWebExchange,
         model: Model,
         action: suspend (Long) -> Unit,
     ): String {
@@ -461,7 +456,7 @@ class RoomController(
                 throw e
             }
 
-            loadRoomModel(internalRoomId, userId, model, exchange, roomUrlId)
+            loadRoomModel(internalRoomId, userId, model)
             model.addAttribute("errorMessage", e.reason ?: "An error occurred")
             "room"
         }
@@ -491,8 +486,6 @@ class RoomController(
         roomId: Long,
         userId: Long,
         model: Model,
-        exchange: ServerWebExchange,
-        roomUrlId: String = roomId.toString(),
     ) {
         val roomWithEntries = roomService.getRoom(roomId, userId)
         model.addAttribute("room", roomWithEntries.room)
@@ -502,24 +495,19 @@ class RoomController(
         model.addAttribute("apWorlds", roomService.getApWorldsForRoom(roomId, userId).toList())
         model.addAttribute("roomGames", roomWithEntries.roomGames)
         model.addAttribute("pun", Puns.forRoom(roomId))
-        val serverPort = roomService.getServerPort(roomId)
-        val serverRunning = serverPort != null || roomService.isServerRunning(roomId)
-        val proxyServerAddress = if (serverPort != null) {
-            val uri = exchange.request.uri
-            val host = uri.host + if (uri.port > 0) ":${uri.port}" else ""
-            val scheme = if (uri.scheme == "https") "wss" else "ws"
-            "$scheme://$host/rooms/$roomUrlId/ws"
+        val serverReady = roomService.isServerReady(roomId)
+        val publicId = roomWithEntries.room.publicId?.takeIf { id ->
+            runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
+        }
+        val serverAddress = if (serverReady && publicId != null && multiServerProperties.publicDomain.isNotBlank()) {
+            "wss://room-$publicId.${multiServerProperties.publicDomain}:443/"
         } else {
             null
         }
-        val directServerAddress = serverPort?.let {
-            val publicHost = multiServerProperties.publicHost.ifBlank { exchange.request.uri.host }
-            "ws://${hostForUrl(publicHost)}:$it"
-        }
-        model.addAttribute("proxyServerAddress", proxyServerAddress)
-        model.addAttribute("directServerAddress", directServerAddress)
+        model.addAttribute("serverAddress", serverAddress)
+        model.addAttribute("serverReady", serverReady)
         model.addAttribute("tracker", trackerService.getTrackerData(roomId))
-        model.addAttribute("serverRunning", serverRunning)
+        model.addAttribute("serverRunning", serverReady || roomService.isServerRunning(roomId))
     }
 
     private suspend fun readFilePart(filePart: FilePart): ByteArray {
@@ -532,7 +520,4 @@ class RoomController(
         }
         return outputStream.toByteArray()
     }
-
-    private fun hostForUrl(host: String): String =
-        if (':' in host && !host.startsWith('[')) "[$host]" else host
 }

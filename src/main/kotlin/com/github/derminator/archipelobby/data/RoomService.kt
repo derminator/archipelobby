@@ -4,14 +4,13 @@ import com.github.derminator.archipelobby.discord.DiscordService
 import com.github.derminator.archipelobby.discord.GuildInfo
 import com.github.derminator.archipelobby.discord.UserInfo
 import com.github.derminator.archipelobby.extractFilesFromZip
-import com.github.derminator.archipelobby.matchPatchesToEntries
 import com.github.derminator.archipelobby.generator.ArchipelagoGeneratorService
 import com.github.derminator.archipelobby.generator.GameCatalogService
 import com.github.derminator.archipelobby.generator.GameInfo
+import com.github.derminator.archipelobby.matchPatchesToEntries
 import com.github.derminator.archipelobby.multiserver.MultiServerManager
 import com.github.derminator.archipelobby.multiserver.SaveDataService
 import com.github.derminator.archipelobby.storage.UploadsService
-import org.slf4j.LoggerFactory
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.toList
@@ -19,13 +18,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.reactive.asFlow
 import kotlinx.coroutines.reactive.awaitSingle
 import kotlinx.coroutines.reactor.awaitSingleOrNull
+import org.slf4j.LoggerFactory
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.dao.OptimisticLockingFailureException
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.server.ResponseStatusException
-import java.util.UUID
+import java.util.*
 
 @Service
 class RoomService(
@@ -44,17 +44,16 @@ class RoomService(
 
     /** Resolves a public UUID, or a legacy numeric URL for a pre-UUID room. */
     suspend fun resolveRoomUrlId(urlId: String): Long {
-        val normalizedUuid = runCatching { UUID.fromString(urlId).toString() }
+        val canonicalUuid = runCatching { UUID.fromString(urlId).toString() }
             .getOrNull()
-            ?.takeIf { it.equals(urlId, ignoreCase = true) }
+            ?.takeIf { it == urlId }
 
-        val room = if (normalizedUuid != null) {
-            roomRepository.findByPublicId(normalizedUuid).awaitSingleOrNull()
+        val room = if (canonicalUuid != null) {
+            roomRepository.findByPublicId(canonicalUuid).awaitSingleOrNull()
         } else {
-            val legacyId = urlId.toLongOrNull()
+            val legacyId = urlId.toLongOrNull()?.takeIf { it > 0 && it.toString() == urlId }
                 ?: throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid room ID")
-            roomRepository.findById(legacyId).awaitSingleOrNull()
-                ?.takeIf { it.publicId == null }
+            roomRepository.findByLegacyUrlId(legacyId).awaitSingleOrNull()
         }
         return room?.id ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Room not found")
     }
@@ -607,7 +606,7 @@ class RoomService(
         multiServerManager.stopServer(roomId)
     }
 
-    fun getServerPort(roomId: Long): Int? = multiServerManager.getServerPort(roomId)
+    fun isServerReady(roomId: Long): Boolean = multiServerManager.isServerReady(roomId)
 
     fun isServerRunning(roomId: Long): Boolean = multiServerManager.isRunning(roomId)
 

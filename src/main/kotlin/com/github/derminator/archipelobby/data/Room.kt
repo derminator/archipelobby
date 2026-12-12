@@ -16,6 +16,7 @@ data class Room(
     val walkthroughFilePath: String? = null,
     @Version val version: Long? = null,
     val publicId: String? = null,
+    val legacyUrlId: Long? = null,
 ) {
     companion object {
         const val GENERATING_SENTINEL = "__generating__"
@@ -39,6 +40,7 @@ data class Entry(
 interface RoomRepository : ReactiveCrudRepository<Room, Long> {
     fun findByGuildId(guildId: Long): Flux<Room>
     fun findByPublicId(publicId: String): Mono<Room>
+    fun findByLegacyUrlId(legacyUrlId: Long): Mono<Room>
     fun existsByGuildIdAndName(guildId: Long, name: String): Mono<Boolean>
     fun findByGeneratedGameFilePathIsNotNull(): Flux<Room>
 }

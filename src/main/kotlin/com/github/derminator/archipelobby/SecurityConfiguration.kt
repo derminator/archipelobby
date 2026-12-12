@@ -49,7 +49,6 @@ class SecurityConfiguration(
                 authorize(pathMatchers("/", "/error", "/style.css", "/robots.txt", "/favicon.svg", "/login/bot"), permitAll)
                 authorize(pathMatchers(HttpMethod.GET, "/rooms/*"), permitAll)
                 authorize(pathMatchers("/internal/multiserver/**"), permitAll)
-                authorize(pathMatchers("/rooms/*/ws"), permitAll)
                 authorize(anyExchange(), authenticated)
             }
             if (isDiscordEnabled) {

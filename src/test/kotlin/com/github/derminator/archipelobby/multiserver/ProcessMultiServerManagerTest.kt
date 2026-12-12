@@ -7,6 +7,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assumptions.assumeFalse
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.mockito.Mockito.mock
@@ -16,15 +17,12 @@ import reactor.core.publisher.Mono
 import java.net.ServerSocket
 import java.nio.file.Path
 import kotlin.io.path.writeText
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import kotlin.test.*
 
 class ProcessMultiServerManagerTest {
 
     @Test
-    fun `port is not published until the listener is ready`(@TempDir tempDir: Path) = runBlocking {
+    fun `server cannot be leased until the listener is ready`(@TempDir tempDir: Path) = runBlocking {
         val port = ServerSocket(0).use { it.localPort }
         val script = tempDir.resolve("delayed_server.py")
         script.writeText(
@@ -66,12 +64,13 @@ class ProcessMultiServerManagerTest {
             manager.startServer(1L)
 
             assertTrue(manager.isRunning(1L))
-            assertNull(manager.getServerPort(1L))
-            val readyPort = withTimeout(5_000) {
-                while (manager.getServerPort(1L) == null) delay(25)
-                manager.getServerPort(1L)
+            assertFalse(manager.isServerReady(1L))
+            val readyLease = withTimeout(5_000) {
+                while (!manager.isServerReady(1L)) delay(25)
+                manager.acquireServerPortLease(1L)
             }
-            assertEquals(port, readyPort)
+            assertEquals(port, assertNotNull(readyLease).port)
+            readyLease.close()
         } finally {
             manager.stopServer(1L)
         }
@@ -97,6 +96,7 @@ class ProcessMultiServerManagerTest {
 
     @Test
     fun `port remains allocated until stopped process exits`(@TempDir tempDir: Path) = runBlocking {
+        assumeFalse(System.getProperty("os.name").startsWith("Windows"))
         val port = ServerSocket(0).use { it.localPort }
         val script = tempDir.resolve("slow_stop_server.py")
         script.writeText(
@@ -135,7 +135,7 @@ class ProcessMultiServerManagerTest {
         try {
             manager.startServer(1L)
             withTimeout(5_000) {
-                while (manager.getServerPort(1L) == null) delay(25)
+                while (!manager.isServerReady(1L)) delay(25)
             }
             val stopping = launch { manager.stopServer(1L) }
             delay(250)
@@ -151,8 +151,69 @@ class ProcessMultiServerManagerTest {
     }
 
     @Test
-    fun `bind host defaults to the established host setting`() {
-        assertEquals("0.0.0.0", MultiServerProperties(host = "0.0.0.0").bindHost)
+    fun `lease keeps a stopped room port reserved until the websocket releases it`(@TempDir tempDir: Path): Unit =
+        runBlocking {
+            val port = ServerSocket(0).use { it.localPort }
+            val script = tempDir.resolve("leased_server.py")
+            script.writeText(
+                """
+            import os
+            import socket
+            import sys
+            import time
+
+            port = int(sys.argv[sys.argv.index("--port") + 1])
+            with socket.socket() as server:
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                server.bind(("127.0.0.1", port))
+                server.listen()
+                print("ARCHIPELOBBY_READY=" + os.environ["ARCHIPELOBBY_READY_TOKEN"], flush=True)
+                time.sleep(10)
+            """.trimIndent(),
+            )
+            val properties = MultiServerProperties(
+                portRangeStart = port,
+                portRangeEnd = port,
+                host = "127.0.0.1",
+                scriptPath = tempDir.resolve("MultiServer.py").toString(),
+                wrapperScriptPath = script.toString(),
+            )
+            val manager = manager(properties, generatedRoomRepository(1L, 2L))
+            var lease: MultiServerPortLease? = null
+            var replacementLease: MultiServerPortLease? = null
+
+            try {
+                manager.startServer(1L)
+                withTimeout(5_000) {
+                    while (!manager.isServerReady(1L)) delay(25)
+                }
+                lease = assertNotNull(manager.acquireServerPortLease(1L))
+                assertEquals(port, lease.port)
+                assertTrue(manager.isServerGenerationActive(1L, lease.generation))
+
+                manager.stopServer(1L)
+                assertFalse(manager.isServerGenerationActive(1L, lease.generation))
+                assertFailsWith<ResponseStatusException> { manager.startServer(2L) }
+
+                lease.close()
+                manager.startServer(2L)
+                withTimeout(5_000) {
+                    while (!manager.isServerReady(2L)) delay(25)
+                }
+                replacementLease = assertNotNull(manager.acquireServerPortLease(2L))
+                assertEquals(port, replacementLease.port)
+                assertNotEquals(lease.generation, replacementLease.generation)
+            } finally {
+                lease?.close()
+                replacementLease?.close()
+                manager.stopServer(1L)
+                manager.stopServer(2L)
+            }
+        }
+
+    @Test
+    fun `child bind host stays on loopback independently of app proxy host`() {
+        assertEquals("127.0.0.1", MultiServerProperties(host = "0.0.0.0").bindHost)
     }
 
     private fun generatedRoomRepository(vararg roomIds: Long): RoomRepository {

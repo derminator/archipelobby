@@ -129,12 +129,12 @@ docker build -t archipelobby .
 
 # Run the container
 docker run -p 8080:8080 \
-  -p 38281-38380:38281-38380 \
   -e DISCORD_CLIENT_ID=your_client_id \
   -e DISCORD_CLIENT_SECRET=your_client_secret \
   -e DISCORD_BOT_TOKEN=your_bot_token \
-  -e ARCHIPELOBBY_BASE_URL=https://lobby.example.com \
-  -e ARCHIPELOBBY_MULTISERVER_PUBLIC_HOST=games.example.com \
+  -e ARCHIPELOBBY_BASE_URL=https://lobby.example.test \
+  -e ARCHIPELOBBY_MULTISERVER_PUBLIC_DOMAIN=example.test \
+  -e ARCHIPELOBBY_MULTISERVER_LOBBY_HOST=lobby.example.test \
   -v /path/to/data:/data \
   archipelobby
 ```
@@ -144,80 +144,56 @@ The application generates its internal MultiServer token on startup. Set
 application replicas or when MultiServer wrapper processes can survive an
 application restart.
 
-The application will be available at `http://localhost:8080`
+The application will be available at `http://localhost:8080`. MultiServer child
+listeners use an internal port range and bind to loopback; do not publish that
+range in Docker, a Kubernetes Service, a firewall, or a load balancer.
 
-Each running room also receives a port in the configured `38281-38380` range.
-The room page shows both `ws://games.example.com:<port>` for clients that only
-support the WebSocket root path and the existing `/rooms/<id>/ws` proxy URL.
-Publish the whole range and allow it through the host firewall to support direct
-connections. Set `ARCHIPELOBBY_MULTISERVER_PUBLIC_HOST` to the externally
-resolvable hostname; when it is unset, the application uses the room page's
-request hostname. A newly launched room is shown as `Starting`, and neither
-address is advertised until that room's MultiServer confirms that it bound its
-listener. Ports already occupied by another process are skipped.
+### k3s and Cloudflare Tunnel hostname routing
+
+Each running room is addressed by its stable public UUID in a hostname, for
+example `wss://room-550e8400-e29b-41d4-a716-446655440000.example.test:443/`.
+The room page advertises only this root-path WebSocket URL after the child
+listener is ready. The explicit `:443` is intentional: the pinned Archipelago
+client falls back to port `38281` when a WebSocket URL omits its port.
+
+Configure one wildcard DNS record for `*.example.test` to the Cloudflare Tunnel.
+Route both the lobby hostname and wildcard room hostnames to the same
+Archipelobby Kubernetes Service on its HTTP port. For a locally-managed Tunnel,
+put the exact lobby rule before the wildcard and finish with a catch-all:
+
+```yaml
+ingress:
+  - hostname: lobby.example.test
+    service: http://archipelobby:8080
+  - hostname: "*.example.test"
+    service: http://archipelobby:8080
+  - service: http_status:404
+```
+
+The Kubernetes Service needs to expose only port `8080` (targeting the app's
+HTTP listener). Do not create per-room DNS records, Tunnel rules, certificates,
+or public child-server ports. `cloudflared` terminates client TLS and forwards
+HTTP/WebSocket traffic to the app; the app selects a room by validating the
+incoming Host against `ARCHIPELOBBY_MULTISERVER_PUBLIC_DOMAIN` and the room UUID.
+Do not set Tunnel `httpHostHeader` to a shared origin name; verify that the
+public Host reaches the application unchanged. The production profile does not
+trust forwarded-host headers.
+
+Set `ARCHIPELOBBY_MULTISERVER_PUBLIC_DOMAIN`,
+`ARCHIPELOBBY_MULTISERVER_LOBBY_HOST`, and the HTTPS `ARCHIPELOBBY_BASE_URL` to
+your deployment's public values. Management and lobby requests belong on the
+configured lobby host; gameplay WebSockets are accepted only at `/` on a valid
+room hostname. Unknown room hosts and non-root gameplay paths are rejected.
+
+After deployment, verify the Host received by the application, wildcard DNS and
+edge TLS, and an actual WebSocket connection through the Tunnel. Tunnel ingress
+validation alone does not prove public DNS, TLS, Host preservation, or
+end-to-end game-client compatibility. Keep the application and its child
+MultiServer processes in the same pod so the app can proxy to the private
+loopback listeners.
 
 The Docker build installs Archipelago's pinned Python dependencies into the
 image. This avoids an interactive dependency prompt when opening a room.
-
-### k3s and Cloudflare hostname-routing plan
-
-Cloudflare's normal proxied DNS does not forward arbitrary ports such as
-`38281-38380`, so direct port addresses must initially use a DNS-only record (or
-Cloudflare Spectrum). In k3s, prefer a TCP-capable `LoadBalancer` implementation
-such as MetalLB that can publish these ports. Kubernetes does not support a port
-range in a Service: declare all 100 entries, each with the same `port` and
-`targetPort`, and select the single Archipelobby pod. For example, the list must
-start and end like this (generate the intervening entries in deployment
-configuration):
-
-```yaml
-spec:
-  type: LoadBalancer
-  ports:
-    - name: multiserver-38281
-      protocol: TCP
-      port: 38281
-      targetPort: 38281
-    - name: multiserver-38282
-      protocol: TCP
-      port: 38282
-      targetPort: 38282
-    # One entry for every port through 38379.
-    - name: multiserver-38380
-      protocol: TCP
-      port: 38380
-      targetPort: 38380
-```
-
-If NodePort is required instead, the default Kubernetes range
-`30000-32767` cannot allocate `38281-38380`. Configure every k3s server with
-`service-node-port-range: "30000-38380"` in
-`/etc/rancher/k3s/config.yaml`, restart k3s, and declare every Service entry
-shown above with `nodePort` equal to its room port. Ensure the node firewall and
-upstream router expose that range. Do not deploy this Service on an unmodified
-k3s cluster. Keep a single application replica while MultiServers are child
-processes local to the application pod.
-
-The preferred Cloudflare-compatible follow-up is hostname matching over port
-443, which preserves a root WebSocket path for limited clients:
-
-1. Add a root-path WebSocket handler that accepts only a configured wildcard
-   suffix, for example `room-123.ap.example.com`, extracts room `123` from the
-   normalized `Host`, and proxies to that room's live allocated port. Reject
-   unknown hosts and do not use an untrusted host as an upstream address.
-2. Point `*.ap.example.com` through a Cloudflare Tunnel to one k3s service on
-   the application's port `8080`. The service does not need to expose every
-   MultiServer port because Spring and its child processes share the pod
-   network namespace.
-3. Configure the application to trust forwarded headers only from the local
-   ingress or `cloudflared`, and advertise `wss://room-<id>.ap.example.com` on
-   room pages. Retain the direct-port and `/rooms/<id>/ws` addresses during the
-   rollout.
-4. Run an end-to-end check on a k3s test cluster: start two rooms, verify their
-   hostnames reach different saves through `/`, reconnect each client, stop one
-   room and confirm only its hostname closes, and verify an invalid hostname is
-   rejected. Repeat through the Cloudflare edge to confirm wildcard TLS,
-   WebSocket upgrades, forwarded hosts, and idle reconnect behavior.
 
 ## Usage
 

@@ -28,6 +28,7 @@ class MultiServerProxyHandler(
     private val multiServerManager: MultiServerManager,
     private val properties: MultiServerProperties,
     private val roomService: RoomService,
+    private val hostnameRouting: RoomHostnameRouting,
 ) : WebSocketHandler {
 
     private val logger = LoggerFactory.getLogger(MultiServerProxyHandler::class.java)
@@ -43,34 +44,55 @@ class MultiServerProxyHandler(
         val roomUrlId = extractRoomUrlId(session) ?: return session.close(CloseStatus.NOT_ACCEPTABLE)
         return mono { roomService.resolveRoomUrlId(roomUrlId) }
             .flatMap { roomId ->
-                // getServerPort returns null once the room's process has exited, so a
-                // missing port means "no live server" — ask the client to reconnect.
-                val port = activePort(roomId) ?: return@flatMap session.close(CloseStatus.SERVICE_RESTARTED)
-                proxy(session, port)
+                mono {
+                    multiServerManager.acquireServerPortLease(roomId)
+                        ?.let(PortLeaseResult::Acquired)
+                        ?: PortLeaseResult.Unavailable
+                }.flatMap { result ->
+                    when (result) {
+                        is PortLeaseResult.Acquired -> Mono.using(
+                            { result.lease },
+                            { lease -> proxy(session, roomId, lease) },
+                            MultiServerPortLease::close,
+                        )
+
+                        PortLeaseResult.Unavailable -> session.close(CloseStatus.SERVICE_RESTARTED)
+                    }
+                }
             }
             .onErrorResume(ResponseStatusException::class.java) {
                 session.close(CloseStatus.NOT_ACCEPTABLE)
             }
     }
 
-    private fun activePort(roomId: Long): Int? = multiServerManager.getServerPort(roomId)
-
-    private fun proxy(downstream: WebSocketSession, port: Int): Mono<Void> {
-        val upstreamUri = URI("ws://${properties.host}:$port")
+    private fun proxy(
+        downstream: WebSocketSession,
+        roomId: Long,
+        lease: MultiServerPortLease,
+    ): Mono<Void> {
+        val upstreamUri = URI("ws://${properties.host}:${lease.port}")
         return client.execute(upstreamUri) { upstream ->
-            val downToUp = upstream.send(downstream.receive().map { copyMessage(it, upstream.bufferFactory()) })
-            val upToDown = downstream.send(upstream.receive().map { copyMessage(it, downstream.bufferFactory()) })
-            Mono.firstWithSignal(downToUp, upToDown)
+            if (!multiServerManager.isServerGenerationActive(roomId, lease.generation)) {
+                upstream.close(CloseStatus.SERVICE_RESTARTED)
+                    .then(downstream.close(CloseStatus.SERVICE_RESTARTED))
+            } else {
+                val downToUp = upstream.send(downstream.receive().map { copyMessage(it, upstream.bufferFactory()) })
+                val upToDown = downstream.send(upstream.receive().map { copyMessage(it, downstream.bufferFactory()) })
+                Mono.firstWithSignal(downToUp, upToDown)
+            }
         }.doOnError { e -> logger.warn("WebSocket proxy error", e) }
     }
 
     private fun extractRoomUrlId(session: WebSocketSession): String? {
-        val match = ROOM_PATH_REGEX.matchEntire(session.handshakeInfo.uri.path) ?: return null
-        return match.groupValues[1]
+        if (session.handshakeInfo.uri.path != "/") return null
+        return hostnameRouting.roomPublicId(
+            session.handshakeInfo.headers.getOrEmpty(org.springframework.http.HttpHeaders.HOST),
+        )
     }
 
-    companion object {
-        private val ROOM_PATH_REGEX = Regex("""/rooms/([^/]+)/ws""")
+    private sealed interface PortLeaseResult {
+        data class Acquired(val lease: MultiServerPortLease) : PortLeaseResult
+        data object Unavailable : PortLeaseResult
     }
 }
 

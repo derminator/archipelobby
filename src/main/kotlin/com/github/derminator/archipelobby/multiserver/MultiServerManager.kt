@@ -1,14 +1,28 @@
 package com.github.derminator.archipelobby.multiserver
 
+import java.util.concurrent.atomic.AtomicBoolean
+
 interface MultiServerManager {
     suspend fun startServer(roomId: Long)
     suspend fun stopServer(roomId: Long)
     fun isRunning(roomId: Long): Boolean
+    fun isServerReady(roomId: Long): Boolean
 
-    /**
-     * The port the room's MultiServer is listening on, or null until its listener
-     * is ready or after the process exits. Callers can use [isRunning] separately
-     * when they need to distinguish a starting process from a stopped one.
-     */
-    fun getServerPort(roomId: Long): Int?
+    /** A generation-bound reservation held until the downstream WebSocket closes. */
+    suspend fun acquireServerPortLease(roomId: Long): MultiServerPortLease? = null
+
+    fun isServerGenerationActive(roomId: Long, generation: String): Boolean = false
+
+}
+
+class MultiServerPortLease internal constructor(
+    val port: Int,
+    val generation: String,
+    private val releaseReservation: () -> Unit,
+) : AutoCloseable {
+    private val released = AtomicBoolean(false)
+
+    override fun close() {
+        if (released.compareAndSet(false, true)) releaseReservation()
+    }
 }

@@ -8,31 +8,28 @@ import com.github.derminator.archipelobby.generator.ArchipelagoGeneratorService
 import com.github.derminator.archipelobby.generator.GameCatalogService
 import com.github.derminator.archipelobby.multiserver.InternalToken
 import com.github.derminator.archipelobby.multiserver.MultiServerManager
+import com.github.derminator.archipelobby.security.BotLoginService
+import com.github.derminator.archipelobby.security.DiscordPrincipal
+import com.github.derminator.archipelobby.storage.UploadsService
 import com.github.derminator.archipelobby.tracker.PlayerProgress
 import com.github.derminator.archipelobby.tracker.TrackerData
 import com.github.derminator.archipelobby.tracker.TrackerService
-import com.github.derminator.archipelobby.security.DiscordPrincipal
-import com.github.derminator.archipelobby.security.BotLoginService
-import com.github.derminator.archipelobby.storage.UploadsService
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.mockito.ArgumentCaptor
 import org.mockito.ArgumentMatchers.any
 import org.mockito.ArgumentMatchers.anyLong
-import org.mockito.ArgumentCaptor
-import org.mockito.Mockito.anyString
-import org.mockito.Mockito.doThrow
-import org.mockito.Mockito.never
-import org.mockito.Mockito.verify
-import org.mockito.Mockito.`when`
+import org.mockito.Mockito.*
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration
 import org.springframework.boot.r2dbc.autoconfigure.R2dbcAutoConfiguration
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.ApplicationContext
 import org.springframework.dao.OptimisticLockingFailureException
+import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.client.MultipartBodyBuilder
@@ -51,7 +48,12 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.test.assertContentEquals
 
-@SpringBootTest(properties = ["archipelobby.multiserver.public-host=play.example.test"])
+@SpringBootTest(
+    properties = [
+        "archipelobby.multiserver.public-domain=example.test",
+        "archipelobby.multiserver.lobby-host=lobby.example.test",
+    ],
+)
 @EnableAutoConfiguration(
     exclude = [
         R2dbcAutoConfiguration::class,
@@ -113,6 +115,9 @@ class WebTests {
         `when`(discordService.isMemberOfGuild(anyLong(), anyLong())).thenReturn(true)
         `when`(discordService.isAdminOfGuild(anyLong(), anyLong())).thenReturn(false)
         `when`(discordService.getUserInfo(anyLong())).thenReturn(UserInfo(0L, "test-user"))
+        `when`(roomRepository.findByLegacyUrlId(anyLong())).thenAnswer { invocation ->
+            roomRepository.findById(invocation.getArgument<Long>(0))
+        }
         `when`(entryRepository.findByUserId(anyLong())).thenReturn(Flux.empty())
         `when`(entryRepository.countByRoomIdAndUserId(anyLong(), anyLong())).thenReturn(Mono.just(0L))
         `when`(entryRepository.findByRoomId(anyLong())).thenReturn(Flux.empty())
@@ -124,6 +129,7 @@ class WebTests {
         webTestClient = WebTestClient.bindToApplicationContext(context)
             .apply(springSecurity())
             .configureClient()
+            .defaultHeader(HttpHeaders.HOST, "lobby.example.test")
             .build()
     }
 
@@ -305,6 +311,7 @@ class WebTests {
             publicId = "550e8400-e29b-41d4-a716-446655440000",
         )
         `when`(roomRepository.findById(42L)).thenReturn(Mono.just(room))
+        `when`(roomRepository.findByLegacyUrlId(42L)).thenReturn(Mono.empty())
 
         webTestClient.get().uri("/rooms/42")
             .exchange()
@@ -1313,31 +1320,35 @@ class WebTests {
     }
 
     @Test
-    fun `room page shows server running status with connection info`(): Unit = runBlocking {
+    fun `room page shows server running status with a public TLS hostname`(): Unit = runBlocking {
         val roomId = 1L
+        val publicId = "550e8400-e29b-41d4-a716-446655440000"
         val room = Room(
             roomId, 123, "Test Room",
             generatedGameFilePath = "path/to/game.archipelago",
+            publicId = publicId,
         )
+        `when`(roomRepository.findByPublicId(publicId)).thenReturn(Mono.just(room))
         `when`(roomRepository.findById(roomId)).thenReturn(Mono.just(room))
         `when`(discordService.isMemberOfGuild(0L, 123)).thenReturn(true)
         `when`(discordService.isAdminOfGuild(0L, 123)).thenReturn(false)
         `when`(entryRepository.findByRoomId(roomId)).thenReturn(Flux.empty())
-        `when`(multiServerManager.getServerPort(roomId)).thenReturn(38281)
+        `when`(multiServerManager.isServerReady(roomId)).thenReturn(true)
 
         webTestClient.mutateWith(
             mockAuthentication(
                 UsernamePasswordAuthenticationToken(testPrincipal, null, listOf(SimpleGrantedAuthority("ROLE_USER")))
             )
         )
-            .get().uri("/rooms/$roomId")
+            .get().uri("/rooms/$publicId")
             .exchange()
             .expectStatus().isOk
             .expectBody<String>().consumeWith { response ->
                 val body = response.responseBody!!
                 assert(body.contains("Running"))
-                assert(body.contains("ws://play.example.test:38281"))
-                assert(body.contains("/rooms/$roomId/ws"))
+                assert(body.contains("wss://room-$publicId.example.test:443/"))
+                assert(!body.contains("38281"))
+                assert(!body.contains("/rooms/$publicId/ws"))
             }
     }
 
@@ -1352,7 +1363,7 @@ class WebTests {
         `when`(discordService.isMemberOfGuild(0L, 123)).thenReturn(true)
         `when`(discordService.isAdminOfGuild(0L, 123)).thenReturn(false)
         `when`(entryRepository.findByRoomId(roomId)).thenReturn(Flux.empty())
-        `when`(multiServerManager.getServerPort(roomId)).thenReturn(null)
+        `when`(multiServerManager.isServerReady(roomId)).thenReturn(false)
 
         webTestClient.mutateWith(
             mockAuthentication(
@@ -1370,7 +1381,7 @@ class WebTests {
     }
 
     @Test
-    fun `room page shows starting status without advertising an unready port`(): Unit = runBlocking {
+    fun `room page shows starting status without advertising an unready hostname`(): Unit = runBlocking {
         val roomId = 1L
         val room = Room(
             roomId, 123, "Test Room",
@@ -1380,7 +1391,7 @@ class WebTests {
         `when`(discordService.isMemberOfGuild(0L, 123)).thenReturn(true)
         `when`(discordService.isAdminOfGuild(0L, 123)).thenReturn(true)
         `when`(entryRepository.findByRoomId(roomId)).thenReturn(Flux.empty())
-        `when`(multiServerManager.getServerPort(roomId)).thenReturn(null)
+        `when`(multiServerManager.isServerReady(roomId)).thenReturn(false)
         `when`(multiServerManager.isRunning(roomId)).thenReturn(true)
 
         webTestClient.mutateWith(
@@ -1412,7 +1423,7 @@ class WebTests {
         `when`(discordService.isMemberOfGuild(0L, 123)).thenReturn(true)
         `when`(discordService.isAdminOfGuild(0L, 123)).thenReturn(true)
         `when`(entryRepository.findByRoomId(roomId)).thenReturn(Flux.empty())
-        `when`(multiServerManager.getServerPort(roomId)).thenReturn(null)
+        `when`(multiServerManager.isServerReady(roomId)).thenReturn(false)
 
         webTestClient.mutateWith(
             mockAuthentication(
@@ -1440,7 +1451,7 @@ class WebTests {
         `when`(discordService.isMemberOfGuild(0L, 123)).thenReturn(true)
         `when`(discordService.isAdminOfGuild(0L, 123)).thenReturn(true)
         `when`(entryRepository.findByRoomId(roomId)).thenReturn(Flux.empty())
-        `when`(multiServerManager.getServerPort(roomId)).thenReturn(38282)
+        `when`(multiServerManager.isServerReady(roomId)).thenReturn(true)
 
         webTestClient.mutateWith(
             mockAuthentication(
@@ -1458,17 +1469,19 @@ class WebTests {
     }
 
     @Test
-    fun `room page hides server buttons for non-admin`(): Unit = runBlocking {
+    fun `room page advertises only the root hostname address for non-admin`(): Unit = runBlocking {
         val roomId = 1L
+        val publicId = "550e8400-e29b-41d4-a716-446655440000"
         val room = Room(
             roomId, 123, "Test Room",
             generatedGameFilePath = "path/to/game.archipelago",
+            publicId = publicId,
         )
         `when`(roomRepository.findById(roomId)).thenReturn(Mono.just(room))
         `when`(discordService.isMemberOfGuild(0L, 123)).thenReturn(true)
         `when`(discordService.isAdminOfGuild(0L, 123)).thenReturn(false)
         `when`(entryRepository.findByRoomId(roomId)).thenReturn(Flux.empty())
-        `when`(multiServerManager.getServerPort(roomId)).thenReturn(38283)
+        `when`(multiServerManager.isServerReady(roomId)).thenReturn(true)
 
         webTestClient.mutateWith(
             mockAuthentication(
@@ -1481,8 +1494,9 @@ class WebTests {
             .expectBody<String>().consumeWith { response ->
                 val body = response.responseBody!!
                 assert(body.contains("Running"))
-                assert(body.contains("ws://play.example.test:38283"))
-                assert(body.contains("/rooms/$roomId/ws"))
+                assert(body.contains("wss://room-$publicId.example.test:443/"))
+                assert(!body.contains("38283"))
+                assert(!body.contains("/rooms/$publicId/ws"))
                 assert(!body.contains("Start Server"))
                 assert(!body.contains("Stop Server"))
             }

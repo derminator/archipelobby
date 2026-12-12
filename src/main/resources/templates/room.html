@@ -36,14 +36,14 @@
         </a>
 
         <h3>Server</h3>
-        <p th:if="${directServerAddress != null}">
+        <p th:if="${serverReady}">
             Status: <strong>Running</strong>
-            <br/>Connect directly (no subpath):
-            <code th:text="${directServerAddress}">ws://localhost:38281</code>
-            <br/>Proxy address:
-            <code th:text="${proxyServerAddress}">ws://localhost/rooms/1/ws</code>
+            <span th:if="${serverAddress != null}">
+                <br/>Connect using:
+                <code th:text="${serverAddress}">wss://room-uuid.example.test:443/</code>
+            </span>
         </p>
-        <p th:if="${directServerAddress == null and serverRunning}">
+        <p th:if="${not serverReady and serverRunning}">
             Status: <strong>Starting</strong>
         </p>
         <p th:if="${not serverRunning}">
