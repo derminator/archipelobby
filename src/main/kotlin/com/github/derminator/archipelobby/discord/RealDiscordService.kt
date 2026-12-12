@@ -70,7 +70,7 @@ class RealDiscordService(
 
     override suspend fun getGuildMembers(guildId: Long): Flow<UserInfo> = flow {
         client().getGuildById(Snowflake.of(guildId)).awaitSingle()
-            .members.asFlow()
+            .requestMembers().asFlow()
             .collect { member -> emit(UserInfo(member.id.asLong(), member.username)) }
     }
 

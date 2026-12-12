@@ -102,6 +102,11 @@ DATA_DIR=/path/to/data  # Defaults to ./data
 8. Set `ARCHIPELOBBY_BASE_URL` to the public origin of this application. The bot automatically registers a global
    `/login` command; Discord may take up to one hour to make a new global command visible. Users can also DM `/login`
    to the bot without waiting for the command to appear.
+9. In **Bot > Privileged Gateway Intents**, enable **Server Members Intent**. The production bot requests
+   Discord's `GUILD_MEMBERS` intent and explicitly loads complete guild-member lists for the admin
+   entry-owner selector. Discord requires this privileged intent for full member-list requests; apps
+   above Discord's current review threshold must obtain approval. See [Discord's privileged intents
+   documentation](https://docs.discord.com/developers/events/gateway).
 
 ## Running the Application
 
