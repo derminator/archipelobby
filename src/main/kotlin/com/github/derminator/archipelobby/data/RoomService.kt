@@ -11,6 +11,9 @@ import com.github.derminator.archipelobby.generator.GameInfo
 import com.github.derminator.archipelobby.multiserver.MultiServerManager
 import com.github.derminator.archipelobby.multiserver.SaveDataService
 import com.github.derminator.archipelobby.storage.UploadsService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.slf4j.LoggerFactory
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -74,9 +77,6 @@ class RoomService(
     suspend fun getGuildMembersForRoom(roomId: Long, userId: Long): List<UserInfo> {
         val room = roomRepository.findById(roomId).awaitSingleOrNull()
             ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Room not found")
-        if (!discordService.isMemberOfGuild(userId, room.guildId)) {
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied to room")
-        }
         if (!discordService.isAdminOfGuild(userId, room.guildId)) {
             throw ResponseStatusException(HttpStatus.FORBIDDEN, "Not an admin of this guild")
         }
@@ -456,6 +456,9 @@ class RoomService(
         try {
             multiServerManager.startServer(savedRoomId)
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             logger.error("Failed to auto-start server for room {} after generation", savedRoomId, e)
         }
     }
@@ -469,10 +472,10 @@ class RoomService(
         if (patchFiles.isEmpty()) return
         val byEntryId = matchPatchesToEntries(entries, patchFiles)
         for ((entryId, patches) in byEntryId) {
-            for (patch in patches) {
-                val path = uploadsService.saveFile(patch.bytes, patch.fileName)
+            for ((fileName, bytes) in patches) {
+                val path = uploadsService.saveFile(bytes, fileName)
                 entryPatchFileRepository.save(
-                    EntryPatchFile(entryId = entryId, fileName = patch.fileName, filePath = path),
+                    EntryPatchFile(entryId = entryId, fileName = fileName, filePath = path),
                 ).awaitSingle()
             }
         }
@@ -547,6 +550,9 @@ class RoomService(
         try {
             multiServerManager.startServer(savedRoomId)
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
             logger.error("Failed to auto-start server for room {} after upload", savedRoomId, e)
         }
     }
@@ -571,7 +577,11 @@ class RoomService(
             room.copy(generatedGameFilePath = null, walkthroughFilePath = null)
         ).awaitSingle()
         saveDataService.clear(roomId)
-        runCatching { uploadsService.deleteFile(filePath) }
+        runCatching { uploadsService.deleteFile(filePath) }.onFailure {
+            if (it is CancellationException) {
+                currentCoroutineContext().ensureActive()
+            }
+        }
         room.walkthroughFilePath?.let { runCatching { uploadsService.deleteFile(it) } }
 
         // Remove the per-slot patch files and their records too, so submissions reopen cleanly.
@@ -579,7 +589,11 @@ class RoomService(
         for (entry in entries) {
             val entryId = entry.id ?: continue
             entryPatchFileRepository.findByEntryId(entryId).asFlow().collect { patch ->
-                runCatching { uploadsService.deleteFile(patch.filePath) }
+                runCatching { uploadsService.deleteFile(patch.filePath) }.onFailure {
+                    if (it is CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                    }
+                }
                 patch.id?.let { entryPatchFileRepository.deleteById(it).awaitSingleOrNull() }
             }
         }
