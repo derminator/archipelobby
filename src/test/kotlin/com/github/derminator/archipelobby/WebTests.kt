@@ -113,6 +113,7 @@ class WebTests {
         `when`(discordService.isMemberOfGuild(anyLong(), anyLong())).thenReturn(true)
         `when`(discordService.isAdminOfGuild(anyLong(), anyLong())).thenReturn(false)
         `when`(discordService.getUserInfo(anyLong())).thenReturn(UserInfo(0L, "test-user"))
+        `when`(discordService.getGuildMembers(anyLong())).thenReturn(emptyFlow())
         `when`(entryRepository.findByUserId(anyLong())).thenReturn(Flux.empty())
         `when`(entryRepository.countByRoomIdAndUserId(anyLong(), anyLong())).thenReturn(Mono.just(0L))
         `when`(entryRepository.findByRoomId(anyLong())).thenReturn(Flux.empty())
