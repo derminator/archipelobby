@@ -1,11 +1,21 @@
 package com.github.derminator.archipelobby.discord
 
+import discord4j.core.DiscordClient
+import discord4j.core.DiscordClientBuilder
 import discord4j.core.GatewayDiscordClient
+import discord4j.core.shard.GatewayBootstrap
 import discord4j.gateway.GatewayClient
+import discord4j.gateway.GatewayOptions
+import discord4j.gateway.intent.Intent
+import discord4j.gateway.intent.IntentSet
+import discord4j.rest.request.RouterOptions
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.mockito.ArgumentCaptor
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.mockStatic
+import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when` as whenever
 import reactor.core.publisher.Mono
 import java.time.Duration
@@ -14,6 +24,36 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class DiscordGatewayProviderTest {
+
+    @Test
+    fun `requests guild member intent when logging in`() {
+        @Suppress("UNCHECKED_CAST")
+        val builder = mock(DiscordClientBuilder::class.java) as DiscordClientBuilder<DiscordClient, RouterOptions>
+        val discordClient = mock(DiscordClient::class.java)
+        @Suppress("UNCHECKED_CAST")
+        val gatewayBootstrap = mock(GatewayBootstrap::class.java) as GatewayBootstrap<GatewayOptions>
+        val connectedClient = gatewayClient(true)
+        whenever(builder.build()).thenReturn(discordClient)
+        whenever(discordClient.login()).thenReturn(Mono.just(connectedClient))
+        whenever(discordClient.gateway()).thenReturn(gatewayBootstrap)
+        whenever(gatewayBootstrap.setEnabledIntents(org.mockito.ArgumentMatchers.any(IntentSet::class.java)))
+            .thenReturn(gatewayBootstrap)
+        whenever(gatewayBootstrap.login()).thenReturn(Mono.just(connectedClient))
+
+        mockStatic(DiscordClientBuilder::class.java).use { builderStatic ->
+            builderStatic.`when`<DiscordClientBuilder<DiscordClient, RouterOptions>> {
+                DiscordClientBuilder.create("token")
+            }.thenReturn(builder)
+
+            val actual = DiscordGatewayProvider("token").getConnectedClient()
+
+            assertSame(connectedClient, actual)
+            val intents = ArgumentCaptor.forClass(IntentSet::class.java)
+            verify(gatewayBootstrap).setEnabledIntents(intents.capture())
+            assertTrue(intents.value.contains(Intent.GUILDS))
+            assertTrue(intents.value.contains(Intent.GUILD_MEMBERS))
+        }
+    }
 
     @Test
     fun `returns cached client while connected`() {
